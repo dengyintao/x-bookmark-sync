@@ -17,7 +17,7 @@ const views = {
   bookmarks: {
     title: "全部书签",
     subtitle: "值得保存的内容，随时回看。",
-    note: "从浏览器插件同步到 NAS 的书签。点击详情查看正文和已下载媒体。",
+    note: "流式阅读按入库时间（最新在前）连续展示正文、媒体和已归档文章，滚动到底自动加载更多。",
     filters: [
       ["", "全部类型"],
       ["photo", "图片"],
@@ -51,12 +51,21 @@ let view = "bookmarks",
   total = 0,
   items = [],
   generation = 0,
-  loading = false;
+  loading = false,
+  streamOffset = 0,
+  renderedStreamCount = 0;
 const limit = 24;
+const layouts = new Set(["cards", "list", "preview", "stream"]);
 let selectedAccount = localStorage.getItem("xbm-account") || "";
 let accountsSignature = "";
 const selectedIds = new Set();
-let layout = localStorage.getItem("xbm-layout") || "cards";
+let layout = localStorage.getItem("xbm-layout") || "stream";
+if (!layouts.has(layout)) layout = "stream";
+// The old media-preview layout is replaced by the chronological stream.
+if (layout === "preview") {
+  layout = "stream";
+  localStorage.setItem("xbm-layout", layout);
+}
 const servicePrefix = location.pathname === '/app/x-bookmark-sync' || location.pathname.startsWith('/app/x-bookmark-sync/') ? '/app/x-bookmark-sync' : '';
 function serviceUrl(path) { return servicePrefix + path; }
 function accountUrl(path) {
@@ -158,15 +167,30 @@ async function status() {
     notice("无法连接 NAS，当前显示可能是旧数据。" + e.message);
   }
 }
+function authorHandle(item) {
+  const handle = (item.screen_name || "").trim();
+  return handle === "i" ? "" : handle; // old /i/status/ records have no real handle
+}
+function authorLabel(item) {
+  const name = (item.author || "").trim();
+  const handle = authorHandle(item);
+  if (name && handle) return name + " (@" + handle + ")";
+  if (name) return name;
+  if (handle) return "@" + handle;
+  return "未知作者";
+}
 function author(item) {
   const n = el("div", undefined, "author");
+  const handle = authorHandle(item);
   n.append(
-    el("span", (item.author || item.screen_name || "X").slice(0, 1), "avatar"),
+    el("span", (item.author || handle || "X").slice(0, 1), "avatar"),
   );
   const text = el("div");
   text.append(
-    el("strong", item.author || item.screen_name || "未知作者"),
-    el("small", item.screen_name ? "@" + item.screen_name : "X 书签"),
+    el("strong", authorLabel(item)),
+    el("small", item.author
+      ? (handle ? "原博主 @" + handle : "原博主")
+      : (handle ? "原博主" : "X 书签")),
   );
   n.append(text);
   return n;
@@ -178,7 +202,8 @@ function original(item) {
   a.rel = "noopener noreferrer";
   return a;
 }
-function bookmarks() {
+function bookmarks(append = false) {
+  if (layout === "stream") return stream(append);
   const grid = el("div", undefined, "grid layout-" + layout);
   const renderedAccount = selectedAccount;
   for (const item of items) {
@@ -227,6 +252,68 @@ function bookmarks() {
     grid.append(card);
   }
   return grid;
+}
+function stream(append = false) {
+  const existing = append ? $("content").querySelector(".stream") : null;
+  const feed = existing || el("div", undefined, "stream");
+  for (const item of items.slice(renderedStreamCount)) feed.append(streamEntry(item, selectedAccount));
+  renderedStreamCount = items.length;
+  return feed;
+}
+function streamEntry(item, renderedAccount) {
+  const entry = el("article", undefined, "stream-item");
+  const head = el("div", undefined, "stream-head");
+  const meta = el("div");
+  meta.append(author(item), el("time", "入库时间：" + date(item.synced_at), "stream-time"));
+  head.append(meta, original(item));
+  entry.append(head, el("p", item.text || "这条书签没有正文。", "text"));
+  for (const m of item.media || []) {
+    if (m.status === "done") {
+      if (m.kind === "photo") {
+        const img = el("img");
+        img.src = accountUrl("/api/media/" + m.id);
+        img.alt = "书签图片";
+        img.loading = "lazy";
+        img.className = "stream-media";
+        img.addEventListener("error", () => img.replaceWith(
+          el("p", "文件不可用，请检查 NAS 存储目录。", "media-placeholder")));
+        entry.append(img);
+      } else {
+        const video = el("video");
+        video.className = "stream-media";
+        video.controls = true;
+        video.preload = "metadata";
+        video.src = accountUrl("/api/media/" + m.id);
+        entry.append(video);
+      }
+    } else {
+      entry.append(el("p", (labels[m.kind] || m.kind) + " · " +
+        (labels[m.status] || m.status) + (m.error ? " · " + m.error : ""), "media-placeholder"));
+    }
+  }
+  if (item.has_article) entry.append(articleSection(item));
+  const foot = el("div", undefined, "stream-foot");
+  const check = el("input");
+  check.type = "checkbox";
+  check.checked = selectedIds.has(item.tweet_id);
+  check.setAttribute("aria-label", "选择书签 " + item.tweet_id);
+  check.addEventListener("change", () => {
+    check.checked ? selectedIds.add(item.tweet_id) : selectedIds.delete(item.tweet_id);
+    selectionStatus();
+  });
+  foot.append(check);
+  const media = item.media || [];
+  if (media.length) {
+    foot.append(badge(media[0].kind), el("span",
+      `${media.filter((m) => m.status === "done").length}/${media.length} 已下载`, "badge"));
+  } else foot.append(el("span", "纯文字", "badge"));
+  if (item.has_article)
+    foot.append(el("span", item.article_saved ? "文章已归档" : "文章未归档", "badge"));
+  const remove = el("button", $("trash").value === "1" ? "恢复书签" : "删除", "outline");
+  remove.addEventListener("click", () => changeBookmarks([item.tweet_id], renderedAccount));
+  foot.append(remove);
+  entry.append(foot);
+  return entry;
 }
 function articleSection(item) {
   const section = el("section", undefined, "article-body");
@@ -348,7 +435,7 @@ function downloads() {
   ]);
   for (const item of items) {
     const row = el("tr"),
-      who = el("td", item.author || item.screen_name || "未知作者");
+      who = el("td", authorLabel(item));
     who.append(
       el("small", `${labels[item.kind] || item.kind} · ${item.tweet_id}`),
     );
@@ -402,7 +489,29 @@ function downloads() {
         }
       });
       action.append(b);
-    } else if (item.status === "done") {
+    }
+    if (item.status === "failed") {
+      const rm = el("button", "移除", "outline");
+      rm.addEventListener("click", async () => {
+        if (!await confirmAction(
+          "移除这条失败任务？本地文件和其他书签不受影响，重新同步也不会再次排队该媒体。"
+        )) return;
+        rm.disabled = true;
+        try {
+          await api(`/api/downloads/${item.id}/remove`, {
+            method: "POST",
+            headers: { "X-XBM-Action": "remove" },
+          });
+          notice("已移除失败任务。");
+          await load();
+        } catch (e) {
+          notice(e.message);
+          rm.disabled = false;
+        }
+      });
+      action.append(rm);
+    }
+    if (item.status === "done") {
       const a = el("a", "打开文件 ↗");
       a.href = accountUrl("/api/media/" + item.id);
       a.target = "_blank";
@@ -414,7 +523,7 @@ function downloads() {
   }
   return wrap;
 }
-function render() {
+function render(append = false) {
   if (!items.length) {
     const empty = el("div", undefined, "empty");
     empty.append(
@@ -434,14 +543,13 @@ function render() {
       ),
     );
     $("content").replaceChildren(empty);
-  } else
-    $("content").replaceChildren(
-      view === "bookmarks"
-        ? bookmarks()
-        : view === "runs"
-          ? runs()
-          : downloads(),
-    );
+  } else {
+    const content = view === "bookmarks"
+      ? bookmarks(append)
+      : view === "runs" ? runs() : downloads();
+    // Stream appends into the existing feed instead of rebuilding loaded media.
+    if (!(append && $("content").contains(content))) $("content").replaceChildren(content);
+  }
   $("total").textContent = `共 ${total} 条`;
   $("page").textContent = total
     ? `${Math.floor(offset / limit) + 1} / ${Math.ceil(total / limit)}`
@@ -449,13 +557,14 @@ function render() {
   $("prev").disabled = offset === 0;
   $("next").disabled = offset + limit >= total;
 }
-async function load() {
+async function load(append = false) {
+  if (append && (layout !== "stream" || loading || streamOffset >= total)) return;
   const token = ++generation;
   loading = true;
   document.body.classList.add("busy");
   const params = new URLSearchParams({
     limit: String(limit),
-    offset: String(offset),
+    offset: String(append ? streamOffset : offset),
   });
   if (view === "bookmarks") {
     params.set("q", $("search").value);
@@ -467,22 +576,35 @@ async function load() {
   try {
     const data = await api(`/api/${view}?${params}`);
     if (token !== generation) return;
-    selectedIds.clear(); selectionStatus();
-    items = data.items;
+    if (!append) selectedIds.clear();
+    selectionStatus();
+    if (append) {
+      items = items.concat(data.items);
+      streamOffset += limit;
+    } else {
+      items = data.items;
+      streamOffset = offset + limit;
+    }
     total = data.total;
-    if (offset && offset >= total) {
+    if (!append && offset && offset >= total) {
       offset = Math.max(0, Math.ceil(total / limit) - 1) * limit;
       return await load();
     }
-    render();
+    render(append);
   } catch (e) {
     if (token === generation) notice("加载失败：" + e.message);
   } finally {
     if (token === generation) {
       loading = false;
       document.body.classList.remove("busy");
+      if (layout === "stream" && view === "bookmarks") setTimeout(maybeLoadMore, 0);
     }
   }
+}
+function maybeLoadMore() {
+  if (view !== "bookmarks" || layout !== "stream" || loading || !authenticated) return;
+  if (streamOffset >= total) return;
+  if (document.documentElement.scrollHeight - window.scrollY - window.innerHeight < 600) load(true);
 }
 function navigate() {
   selectedIds.clear(); selectionStatus();
@@ -531,7 +653,13 @@ async function changeBookmarks(ids, account = selectedAccount) {
   } catch (error) { notice(error.message); }
 }
 $('layout').value = layout;
-$('layout').addEventListener('change', () => {layout = $('layout').value; localStorage.setItem('xbm-layout',layout);render();});
+$('layout').addEventListener('change', () => {
+  layout = $('layout').value;
+  localStorage.setItem('xbm-layout', layout);
+  renderedStreamCount = 0;
+  render();
+  if (layout === "stream") setTimeout(maybeLoadMore, 0);
+});
 for (const id of ['download-filter','trash']) $(id).addEventListener('change', () => {offset=0;load();});
 $('select-page').addEventListener('click', () => { if(selectedIds.size === items.length) selectedIds.clear(); else items.forEach(i => selectedIds.add(i.tweet_id));selectionStatus();render(); });
 $('delete-selected').addEventListener('click', () => changeBookmarks([...selectedIds]));
@@ -566,6 +694,8 @@ document.addEventListener("visibilitychange", () => {
     load();
   }
 });
+window.addEventListener("scroll", maybeLoadMore, { passive: true });
+window.addEventListener("resize", maybeLoadMore);
 $("account").addEventListener("change", () => {
   selectedAccount = $("account").value;
   localStorage.setItem("xbm-account", selectedAccount);
@@ -926,6 +1056,37 @@ $('purge-selected').onclick = async () => {
     await load(); await status();
   } catch (error) { notice(error.message); }
 };
+$('export-close').onclick = () => $('export-dialog').close();
+$('export-open').onclick = () => {
+  $('export-result').textContent = '';
+  $('export-dialog').showModal();
+};
+$('export-submit').onclick = async () => {
+  const submit = $('export-submit');
+  const kind = $('export-kind').value;
+  const destination = $('export-destination').value.trim();
+  if (!destination) { $('export-result').textContent = '请填写 NAS 上的目标目录。'; return; }
+  if (!await confirmAction(
+    `把${$("export-kind").selectedOptions[0].textContent}导出到 ${destination}？只复制媒体文件，不会覆盖同名文件。`
+  )) return;
+  submit.disabled = true;
+  $('export-result').textContent = '正在复制，请稍候…';
+  try {
+    const result = await api('/api/export', {
+      method:'POST',
+      headers:{'Content-Type':'application/json','X-XBM-Action':'export'},
+      body:JSON.stringify({kind, destination}),
+    });
+    $('export-result').textContent = `已复制 ${result.copied} 个文件到 ${result.destination}`
+      + (result.skipped ? `，跳过 ${result.skipped} 个` : '')
+      + (result.errors && result.errors.length ? `。部分失败：${result.errors.join('；')}` : '。');
+  } catch (error) {
+    $('export-result').textContent = error.message;
+  } finally {
+    submit.disabled = false;
+  }
+};
+
 $('storage-close').onclick = () => $('storage-dialog').close();
 $('storage-open').onclick = async () => {
   $('storage-dialog').showModal(); $('storage-result').textContent = '检查中…';

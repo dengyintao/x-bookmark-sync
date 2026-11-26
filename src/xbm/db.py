@@ -11,6 +11,7 @@ watermark = tweets 表中 rowid 最新的一条（无需另建表）。
 """
 from __future__ import annotations
 
+import re
 import sqlite3
 import threading
 import time
@@ -70,6 +71,17 @@ _MIGRATE_MEDIA = [
 ]
 
 
+_URL_HANDLE = re.compile(r'https?://(?:www\.)?x\.com/([A-Za-z0-9_]{1,15})/status/\d+/?$')
+_MISSING_HANDLES = {'', 'i'}  # /i/status/… URLs were saved when X omitted the author.
+
+
+def _handle_from_url(url: str) -> str:
+    """Recover the original author handle stored in a canonical tweet URL."""
+    match = _URL_HANDLE.fullmatch(str(url or '').strip())
+    handle = match.group(1) if match else ''
+    return '' if handle in _MISSING_HANDLES else handle
+
+
 def _upsert_article(conn: sqlite3.Connection, tweet_id: str, title: str,
                     markdown: str, source: str, saved_at: float) -> None:
     conn.execute(
@@ -118,6 +130,22 @@ class Store:
             self._conn.execute("CREATE TABLE IF NOT EXISTS download_policy(id INTEGER PRIMARY KEY CHECK(id=1), mode TEXT NOT NULL DEFAULT 'all', budget INTEGER NOT NULL DEFAULT 0, paused INTEGER NOT NULL DEFAULT 0)")
             self._conn.execute("INSERT OR IGNORE INTO download_policy(id) VALUES(1)")
             self._conn.commit()
+        self._backfill_authors()
+
+    def _backfill_authors(self) -> None:
+        """Recover handles of bookmarks saved before the author fix."""
+        with self._lock, self._conn:
+            rows = self._conn.execute(
+                "SELECT tweet_id, url FROM tweets WHERE screen_name IS NULL OR screen_name IN ('','i')"
+            ).fetchall()
+            for row in rows:
+                handle = _handle_from_url(row["url"])
+                if handle:
+                    self._conn.execute(
+                        """UPDATE tweets SET screen_name=?
+                           WHERE tweet_id=? AND (screen_name IS NULL OR screen_name IN ('','i'))""",
+                        (handle, row["tweet_id"]),
+                    )
 
     def _migrate_media(self) -> None:
         cols = {r["name"] for r in
@@ -141,24 +169,42 @@ class Store:
         now = time.time()
         with self._lock, self._conn:
             for tweet in tweets:
+                tid = tweet["tweet_id"]
+                url = str(tweet.get("url") or "")
+                author = str(tweet.get("author") or "")
+                handle = str(tweet.get("screen_name") or "")
+                if handle in _MISSING_HANDLES:
+                    handle = _handle_from_url(url)
+                article_flag = int(tweet.get("has_article") or 0)
                 cur = self._conn.execute(
                     """INSERT OR IGNORE INTO tweets
                        (tweet_id, author, screen_name, text, created_at, synced_at, has_article, url)
                        VALUES (?,?,?,?,?,?,?,?)""",
-                    (tweet["tweet_id"], tweet["author"], tweet["screen_name"],
-                     tweet["text"], tweet["created_at"], now, int(tweet["has_article"]), tweet["url"]),
+                    (tid, author, handle, tweet["text"], tweet["created_at"], now, article_flag, url),
                 )
                 new_count += cur.rowcount
-                if self._conn.execute('SELECT purged_at FROM tweets WHERE tweet_id=?', (tweet['tweet_id'],)).fetchone()[0]:
+                if not cur.rowcount and (author or handle or url or article_flag):
+                    # A repeated capture can fill metadata missing from an older
+                    # record without overwriting fields we already know.
+                    self._conn.execute(
+                        """UPDATE tweets SET
+                             author=CASE WHEN author IS NULL OR author='' THEN ? ELSE author END,
+                             screen_name=CASE WHEN screen_name IS NULL OR screen_name IN ('','i') THEN ? ELSE screen_name END,
+                             url=CASE WHEN url IS NULL OR url='' THEN ? ELSE url END,
+                             has_article=CASE WHEN has_article=0 AND ?=1 THEN 1 ELSE has_article END
+                           WHERE tweet_id=?""",
+                        (author, handle, url, article_flag, tid),
+                    )
+                if self._conn.execute('SELECT purged_at FROM tweets WHERE tweet_id=?', (tid,)).fetchone()[0]:
                     continue
                 if tweet.get("article_markdown"):
-                    _upsert_article(self._conn, tweet["tweet_id"], tweet.get("article_title", ""),
+                    _upsert_article(self._conn, tid, tweet.get("article_title", ""),
                                     tweet["article_markdown"], tweet.get("article_source", "extension"), now)
-                for kind, url in tweet["jobs"]:
+                for kind, media_url in tweet["jobs"]:
                     cur = self._conn.execute(
                         """INSERT OR IGNORE INTO media_files
                            (tweet_id, kind, remote_url, created_at) VALUES (?,?,?,?)""",
-                        (tweet["tweet_id"], kind, url, now),
+                        (tid, kind, media_url, now),
                     )
                     media_count += cur.rowcount
             self._conn.execute(
@@ -179,23 +225,30 @@ class Store:
         return row is not None
 
     def record_tweet(self, info: dict[str, Any]) -> None:
+        tid = info["tweet_id"]
+        url = str(info.get("url") or "")
+        author = str(info.get("author") or "")
+        handle = str(info.get("screen_name") or "")
+        if handle in _MISSING_HANDLES:
+            handle = _handle_from_url(url)
         with self._lock:
-            self._conn.execute(
+            cur = self._conn.execute(
                 """INSERT OR IGNORE INTO tweets
                    (tweet_id, author, screen_name, text, created_at, synced_at,
                     has_article, url)
                    VALUES (?,?,?,?,?,?,?,?)""",
-                (
-                    info["tweet_id"],
-                    info.get("author", ""),
-                    info.get("screen_name", ""),
-                    info.get("text", ""),
-                    info.get("created_at", ""),
-                    time.time(),
-                    1 if info.get("has_article") else 0,
-                    info.get("url", ""),
-                ),
+                (tid, author, handle, info.get("text", ""), info.get("created_at", ""),
+                 time.time(), 1 if info.get("has_article") else 0, url),
             )
+            if not cur.rowcount and (author or handle or url):
+                self._conn.execute(
+                    """UPDATE tweets SET
+                         author=CASE WHEN author IS NULL OR author='' THEN ? ELSE author END,
+                         screen_name=CASE WHEN screen_name IS NULL OR screen_name IN ('','i') THEN ? ELSE screen_name END,
+                         url=CASE WHEN url IS NULL OR url='' THEN ? ELSE url END
+                       WHERE tweet_id=?""",
+                    (author, handle, url, tid),
+                )
             self._conn.commit()
 
     def get_tweet(self, tweet_id: str) -> dict[str, Any] | None:
@@ -303,10 +356,24 @@ class Store:
             )
             self._conn.commit()
 
+    def exportable_media(self, kind: str = "") -> list[dict[str, Any]]:
+        """Downloaded, visible media rows eligible for a type-based export."""
+        where = ["m.status='done'", "m.local_path!=''",
+                 "NOT EXISTS (SELECT 1 FROM tweets hidden WHERE hidden.tweet_id=m.tweet_id AND hidden.deleted_at>0)"]
+        args: list[Any] = []
+        if kind:
+            where.append("m.kind=?")
+            args.append(kind)
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT m.id,m.kind,m.local_path FROM media_files m WHERE " +
+                " AND ".join(where) + " ORDER BY m.id", args).fetchall()
+        return [dict(r) for r in rows]
+
     def media_for_tweet(self, tweet_id: str) -> list[dict[str, Any]]:
         with self._lock:
             rows = self._conn.execute(
-                "SELECT * FROM media_files WHERE tweet_id=? ORDER BY id",
+                "SELECT * FROM media_files WHERE tweet_id=? AND status!='removed' ORDER BY id",
                 (tweet_id,),
             ).fetchall()
         return [dict(r) for r in rows]
@@ -315,14 +382,14 @@ class Store:
         """该推文所有媒体都已 done（且至少有一个）。"""
         with self._lock:
             rows = self._conn.execute(
-                "SELECT status FROM media_files WHERE tweet_id=?", (tweet_id,)
+                "SELECT status FROM media_files WHERE tweet_id=? AND status!='removed'", (tweet_id,)
             ).fetchall()
         return bool(rows) and all(r["status"] == "done" for r in rows)
 
     def media_stats(self) -> dict[str, int]:
         with self._lock:
             rows = self._conn.execute(
-                "SELECT status, COUNT(*) AS n FROM media_files WHERE NOT EXISTS (SELECT 1 FROM tweets hidden WHERE hidden.tweet_id=media_files.tweet_id AND hidden.deleted_at>0) GROUP BY status"
+                "SELECT status, COUNT(*) AS n FROM media_files WHERE status!='removed' AND NOT EXISTS (SELECT 1 FROM tweets hidden WHERE hidden.tweet_id=media_files.tweet_id AND hidden.deleted_at>0) GROUP BY status"
             ).fetchall()
         stats = {"pending": 0, "downloading": 0, "done": 0, "failed": 0}
         for r in rows:
@@ -384,9 +451,9 @@ class Store:
     def list_bookmarks(self, query: str = "", kind: str = "", limit: int = 24, offset: int = 0, status: str = "", trash: bool = False) -> dict:
         where, args = ["t.deleted_at>0 AND t.purged_at=0" if trash else "t.deleted_at=0 AND t.purged_at=0"], []
         if status == 'done':
-            where.append("EXISTS (SELECT 1 FROM media_files m WHERE m.tweet_id=t.tweet_id) AND NOT EXISTS (SELECT 1 FROM media_files m WHERE m.tweet_id=t.tweet_id AND m.status!='done')")
+            where.append("EXISTS (SELECT 1 FROM media_files m WHERE m.tweet_id=t.tweet_id AND m.status!='removed') AND NOT EXISTS (SELECT 1 FROM media_files m WHERE m.tweet_id=t.tweet_id AND m.status!='removed' AND m.status!='done')")
         elif status == 'incomplete':
-            where.append("EXISTS (SELECT 1 FROM media_files m WHERE m.tweet_id=t.tweet_id AND m.status!='done')")
+            where.append("EXISTS (SELECT 1 FROM media_files m WHERE m.tweet_id=t.tweet_id AND m.status!='removed' AND m.status!='done')")
         elif status:
             where.append("EXISTS (SELECT 1 FROM media_files m WHERE m.tweet_id=t.tweet_id AND m.status=?)")
             args.append(status)
@@ -395,9 +462,9 @@ class Store:
             escaped = query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
             args += ["%" + escaped + "%"] * 3
         if kind == "text":
-            where.append("NOT EXISTS (SELECT 1 FROM media_files m WHERE m.tweet_id=t.tweet_id)")
+            where.append("NOT EXISTS (SELECT 1 FROM media_files m WHERE m.tweet_id=t.tweet_id AND m.status!='removed')")
         elif kind:
-            where.append("EXISTS (SELECT 1 FROM media_files m WHERE m.tweet_id=t.tweet_id AND m.kind=?)")
+            where.append("EXISTS (SELECT 1 FROM media_files m WHERE m.tweet_id=t.tweet_id AND m.status!='removed' AND m.kind=?)")
             args.append(kind)
         clause = " WHERE " + " AND ".join(where) if where else ""
         with self._lock:
@@ -409,7 +476,7 @@ class Store:
             for row in rows:
                 item = dict(row)
                 item["media"] = [dict(m) for m in self._conn.execute(
-                    "SELECT id,kind,status,bytes,total_bytes,error FROM media_files WHERE tweet_id=? ORDER BY id",
+                    "SELECT id,kind,status,bytes,total_bytes,error FROM media_files WHERE tweet_id=? AND status!='removed' ORDER BY id",
                     (row["tweet_id"],)).fetchall()]
                 article = self._conn.execute(
                     "SELECT title FROM articles WHERE tweet_id=?", (row["tweet_id"],)
@@ -440,7 +507,7 @@ class Store:
         return {"items": items, "total": total, "limit": limit, "offset": offset}
 
     def list_downloads(self, status: str = "", limit: int = 24, offset: int = 0) -> dict:
-        clause = " WHERE NOT EXISTS (SELECT 1 FROM tweets hidden WHERE hidden.tweet_id=m.tweet_id AND hidden.deleted_at>0)" + (" AND m.status=?" if status else "")
+        clause = " WHERE m.status!='removed' AND NOT EXISTS (SELECT 1 FROM tweets hidden WHERE hidden.tweet_id=m.tweet_id AND hidden.deleted_at>0)" + (" AND m.status=?" if status else "")
         args = [status] if status else []
         with self._lock:
             total = self._conn.execute("SELECT COUNT(*) FROM media_files m" + clause, args).fetchone()[0]
@@ -456,6 +523,23 @@ class Store:
         with self._lock, self._conn:
             cur = self._conn.execute("""UPDATE media_files SET status='pending', retries=0,
                 error='',next_retry_at=0,speed=0 WHERE id=? AND NOT EXISTS (SELECT 1 FROM tweets hidden WHERE hidden.tweet_id=media_files.tweet_id AND hidden.deleted_at>0) AND status IN ('pending','failed')""", (media_id,))
+        return cur.rowcount > 0
+
+    def remove_media(self, media_id: int) -> bool:
+        """Remove a failed job from the queue.
+
+        A tombstone row is kept so the unique (tweet_id, remote_url) constraint
+        prevents a later re-sync from silently re-queuing a job the user removed.
+        """
+        if not isinstance(media_id, int) or media_id <= 0:
+            raise ValueError('invalid media id')
+        with self._lock, self._conn:
+            cur = self._conn.execute(
+                """UPDATE media_files SET status='removed', error='', local_path='',
+                   bytes=0, total_bytes=0, speed=0, next_retry_at=0
+                   WHERE id=? AND status='failed'""",
+                (media_id,),
+            )
         return cur.rowcount > 0
 
     def get_media(self, media_id: int) -> dict | None:

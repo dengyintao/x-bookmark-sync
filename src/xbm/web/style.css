@@ -211,6 +211,9 @@ header p:last-child {
   align-items: center;
   margin-bottom: 12px;
 }
+.tools > * {
+  min-width: 0;
+}
 form {
   display: flex;
   gap: 8px;
@@ -225,6 +228,13 @@ select {
   color: var(--ink);
   padding: 9px 12px;
   min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+select {
+  padding-right: 30px;
 }
 input {
   width: 100%;
@@ -314,6 +324,87 @@ input {
   border: 0;
   text-align: left;
   font-size: 12px;
+}
+.stream {
+  display: grid;
+  gap: 18px;
+  max-width: 900px;
+  margin: 0 auto;
+}
+.stream-item {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 22px 24px;
+  background: #fff;
+  display: grid;
+  gap: 14px;
+}
+.stream-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.stream-head > div {
+  display: grid;
+  gap: 4px;
+}
+.stream-time {
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.stream-item .text {
+  font-size: 15px;
+  line-height: 1.8;
+}
+.stream-media {
+  display: block;
+  width: 100%;
+  max-height: 560px;
+  object-fit: contain;
+  background: var(--soft);
+  border-radius: 10px;
+}
+.stream .media-placeholder {
+  padding: 12px 14px;
+  margin: 0;
+  background: var(--bg);
+  color: var(--muted);
+  border-radius: 8px;
+}
+.stream .article-body h3 {
+  font-size: 14px;
+  margin: 6px 0 0;
+}
+.stream .article-body pre {
+  margin: 0;
+  padding: 16px;
+  max-height: 520px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: inherit;
+  line-height: 1.8;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.stream-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+.stream-foot > input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+}
+.stream-foot > button {
+  margin-left: auto;
 }
 .badge {
   font-size: 10px;
@@ -567,6 +658,12 @@ body.busy #content {
   .card {
     min-height: 190px;
   }
+  .stream-item {
+    padding: 16px;
+  }
+  .stream-item .text {
+    font-size: 14px;
+  }
   .main-footer {
     display: block;
   }
@@ -583,6 +680,13 @@ body.busy #content {
 }
 button {
   white-space: nowrap;
+  max-width: 100%;
+  text-align: center;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.tools button {
   flex-shrink: 0;
 }
 
@@ -617,6 +721,20 @@ button {
 }
 #ownership-target {
   width: 100%;
+}
+#export-dialog label {
+  display: block;
+  margin: 12px 0 6px;
+}
+#export-kind,
+#export-destination {
+  width: 100%;
+  box-sizing: border-box;
+}
+#export-result {
+  min-height: 24px;
+  margin: 16px 0 0;
+  overflow-wrap: anywhere;
 }
 .ownership-actions {
   display: flex;

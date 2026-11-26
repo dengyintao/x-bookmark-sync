@@ -449,3 +449,21 @@ test('reconnecting an already authorized NAS saves the selected address without 
  assert.equal(h.created,0);
  assert.match(elements.get('msg').textContent,/连接成功/);
 });
+
+test('parser exposes the original author across changed user envelopes', async () => {
+ const cases = [
+  {extra:{core:{user_results:{result:{name:'平铺作者', screen_name:'flat_author'}}}}, name:'平铺作者', handle:'flat_author'},
+  {extra:{core:{user_results:{result:{result:{legacy:{name:'嵌套作者', screen_name:'nested_author'}}}}}}, name:'嵌套作者', handle:'nested_author'},
+  {extra:{author:{name:'内联作者', screen_name:'inline_author'}}, name:'内联作者', handle:'inline_author'},
+ ];
+ for (const [index, item] of cases.entries()) {
+  const id = String(500 + index);
+  const tweet = Object.assign({rest_id:id, legacy:{id_str:id, full_text:'正文'}}, item.extra);
+  const result = await interceptFixture({data:{timeline:{instructions:[
+   {tweet_results:{result:tweet}}]}}});
+  assert.equal(result.tweets.length, 1);
+  assert.equal(result.tweets[0].author, item.name);
+  assert.equal(result.tweets[0].screen_name, item.handle);
+  assert.equal(result.tweets[0].url, 'https://x.com/' + item.handle + '/status/' + id);
+ }
+});

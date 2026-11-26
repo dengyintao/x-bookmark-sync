@@ -47,12 +47,16 @@ def summarize(tweet: Any) -> dict[str, Any]:
             continue
         if text:
             break
+    tweet_id = str(getattr(tweet, "id", ""))
+    screen_name = getattr(user, "screen_name", "") or ""
     return {
-        "tweet_id": str(getattr(tweet, "id", "")),
+        "tweet_id": tweet_id,
         "author": getattr(user, "name", "") or "",
-        "screen_name": getattr(user, "screen_name", "") or "",
+        "screen_name": screen_name,
         "text": text,
         "created_at": str(getattr(tweet, "created_at", "") or ""),
+        "url": ("https://x.com/" + screen_name if screen_name else "https://x.com/i") +
+               "/status/" + tweet_id,
         "media": media_info,
         "media_count": len(media_info),
         # Full text still needs the optional `xbm article` fallback.

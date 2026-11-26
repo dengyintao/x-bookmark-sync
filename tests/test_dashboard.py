@@ -74,6 +74,48 @@ class DashboardTest(unittest.TestCase):
         row = self.store.get_media(job['id'])
         self.assertEqual((row['status'], row['retries'], row['next_retry_at']), ('pending', 0, 0))
 
+    def test_repeated_capture_fills_missing_author_metadata(self):
+        ingest_payload({'tweets': [{'tweet_id': '200', 'author': '另一作者',
+                                   'screen_name': 'other_author',
+                                   'url': 'https://x.com/other_author/status/200'}]}, self.store)
+        row = self.store.get_tweet('200')
+        self.assertEqual(row['screen_name'], 'other_author')
+        self.assertEqual(row['url'], 'https://x.com/other_author/status/200')
+        ingest_payload({'tweets': [{'tweet_id': '200', 'author': '错误作者'}]}, self.store)
+        self.assertEqual(self.store.get_tweet('200')['author'], '另一作者')
+        ingest_payload({'tweets': [{'tweet_id': '300', 'text': 'x',
+                                   'url': 'https://x.com/handle300/status/300'}]}, self.store)
+        self.assertEqual(self.store.get_tweet('300')['screen_name'], 'handle300')
+        ingest_payload({'tweets': [{'tweet_id': '400', 'text': 'x',
+                                   'screen_name': 'i', 'url': 'https://x.com/i/status/400'}]}, self.store)
+        ingest_payload({'tweets': [{'tweet_id': '400', 'author': '真实博主',
+                                   'screen_name': 'real_author'}]}, self.store)
+        row = self.store.get_tweet('400')
+        self.assertEqual((row['author'], row['screen_name']), ('真实博主', 'real_author'))
+
+    def test_failed_download_can_be_removed_without_requeue(self):
+        job = self.store.claim_media(5)
+        self.store.mark_failed(job['id'], 'simulated failure', 1)
+        path = self.base + f"/api/downloads/{job['id']}/remove"
+        for headers in [{}, {'X-XBM-Action': 'remove', 'Origin': 'https://other.invalid'}]:
+            with self.assertRaises(HTTPError) as error:
+                urlopen(Request(path, method='POST', headers=headers))
+            self.assertEqual(error.exception.code, 403)
+        self.assertEqual(self.get('/api/downloads')['total'], 1)
+        with urlopen(Request(path, method='POST',
+                             headers={'X-XBM-Action': 'remove', 'Origin': self.base})) as response:
+            self.assertTrue(json.load(response)['ok'])
+        self.assertEqual(self.get('/api/downloads')['total'], 0)
+        self.assertEqual(self.store.get_media(job['id'])['status'], 'removed')
+        with self.assertRaises(HTTPError) as error:
+            urlopen(Request(self.base + f"/api/downloads/{job['id']}/retry", method='POST',
+                            headers={'X-XBM-Action': 'retry', 'Origin': self.base}))
+        self.assertEqual(error.exception.code, 409)
+        ingest_payload({'tweets': [{'tweet_id': '100', 'author': '测试作者',
+                                   'media': [{'type': 'photo', 'url': 'https://pbs.twimg.com/media/sample.jpg'}]}]},
+                       self.store)
+        self.assertEqual(self.get('/api/downloads')['total'], 0)
+
     def test_media_ranges_and_path_isolation(self):
         job = self.store.claim_media(5)
         self.cfg.media_dir.mkdir()
@@ -148,6 +190,21 @@ class DashboardTest(unittest.TestCase):
 
 
 class MigrationTest(unittest.TestCase):
+    def test_existing_bookmarks_recover_author_handle_from_tweet_url(self):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'db'
+            conn = sqlite3.connect(path)
+            conn.execute("""CREATE TABLE tweets(tweet_id TEXT PRIMARY KEY, author TEXT,
+                screen_name TEXT, text TEXT, created_at TEXT, synced_at REAL,
+                has_article INTEGER, url TEXT)""")
+            conn.execute("""INSERT INTO tweets VALUES('123','','','正文','',1,0,
+                'https://x.com/original_author/status/123')""")
+            conn.commit()
+            conn.close()
+            store = Store(path)
+            self.assertEqual(store.get_tweet('123')['screen_name'], 'original_author')
+            store.close()
+
     def test_old_database_remains_readable_and_history_is_not_invented(self):
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / 'db'

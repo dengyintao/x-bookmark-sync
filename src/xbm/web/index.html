@@ -42,6 +42,7 @@
           <p id="subtitle">值得保存的内容，随时回看。</p>
         </div>
         <button id="access-open" class="outline">浏览器连接</button>
+        <button id="export-open" class="outline">导出媒体</button>
         <button id="storage-open" class="outline">存储管理</button>
         <button id="diagnostics-open" class="outline">连接诊断</button>
         <button id="ownership-open" class="outline">旧数据归属</button
@@ -84,7 +85,7 @@
         </div>
         <div id="library-tools" class="tools">
           <select id="download-filter" aria-label="书签下载状态"><option value="">全部下载状态</option><option value="done">媒体全部已下载</option><option value="incomplete">媒体未完成</option><option value="failed">含失败媒体</option><option value="downloading">正在下载</option><option value="pending">等待下载</option></select>
-          <select id="layout" aria-label="展示形式"><option value="cards">卡片</option><option value="list">紧凑列表</option><option value="preview">媒体预览</option></select>
+          <select id="layout" aria-label="展示形式"><option value="stream">流式阅读</option><option value="cards">卡片</option><option value="list">紧凑列表</option><option value="preview">媒体预览</option></select>
           <select id="trash" aria-label="书签范围"><option value="0">书签库</option><option value="1">回收站</option></select>
           <button id="select-page" class="outline">选择本页</button><button id="delete-selected" class="outline" disabled>删除所选</button>
           <button id="purge-selected" class="outline" hidden disabled>彻底删除所选</button><span id="selection-count"></span>
@@ -176,6 +177,15 @@
       <p id="connect-name"></p><p>此浏览器只能提交书签和查看同步统计，不能读取书签正文、删除或管理数据。仅确认你刚刚在扩展中发起的请求。</p>
       <button id="connect-approve">允许同步</button><button id="connect-cancel" class="outline">暂不连接</button>
       <p id="connect-message" role="status"></p></dialog>
+    <dialog id="export-dialog" aria-labelledby="export-title"><h2 id="export-title">导出媒体到 NAS</h2>
+      <p class="view-note">按类型把已下载的媒体平铺复制到目标目录，只复制文件本身，不写入正文、作者或 meta.json。同名文件自动改名，不会覆盖已有文件。</p>
+      <label for="export-kind">媒体类型</label>
+      <select id="export-kind"><option value="photo">图片</option><option value="video">视频（含 HLS）</option><option value="gif">动图</option><option value="">全部媒体</option></select>
+      <label for="export-destination">NAS 目标目录（绝对路径）</label>
+      <input id="export-destination" type="text" placeholder="/vol1/导出" autocomplete="off" spellcheck="false">
+      <p id="export-result" role="status"></p>
+      <div class="ownership-actions"><button id="export-close" class="outline">关闭</button><button id="export-submit">开始导出</button></div>
+    </dialog>
     <dialog id="storage-dialog"><h2>存储管理</h2>
       <div id="storage-result" role="status"></div>
       <form id="storage-policy-form">

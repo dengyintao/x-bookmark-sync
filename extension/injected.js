@@ -50,15 +50,42 @@
     } catch (e) { return null; }
   }
 
+  function authorFrom(r, legacy) {
+    // X changes the user envelope between timeline versions; never let a
+    // missing `core.user_results.result.legacy` turn into an unknown author.
+    function read(node) {
+      if (!node || typeof node !== 'object') return null;
+      const source = node.legacy && typeof node.legacy === 'object' ? node.legacy : node;
+      const name = typeof source.name === 'string' ? source.name : '';
+      const screen = typeof source.screen_name === 'string' ? source.screen_name : '';
+      if (!name && !screen) return null;
+      return {name: name, screen_name: screen};
+    }
+    const roots = [
+      r && r.core && r.core.user_results && r.core.user_results.result,
+      r && r.user_results && r.user_results.result,
+      r && r.author,
+      r && r.user,
+      legacy && legacy.user,
+    ];
+    for (const root of roots) {
+      let node = root, found = null;
+      for (let depth = 0; node && depth < 4 && !found; depth++) {
+        found = read(node);
+        node = node.result;
+      }
+      if (found) return found;
+    }
+    return {name: '', screen_name: ''};
+  }
+
   function parseTweet(result) {
     try {
       // 兼容 tombstone / 包裹结构
       const r = result && result.tweet ? result.tweet : result;
       const legacy = r && r.legacy;
       if (!legacy || !(legacy.id_str || r.rest_id)) return null;
-      const userLegacy =
-        (r.core && r.core.user_results && r.core.user_results.result &&
-          r.core.user_results.result.legacy) || {};
+      const author = authorFrom(r, legacy);
 
       // 媒体：优先 extended_entities（含完整 video_info），回退 entities
       const entities = legacy.extended_entities || legacy.entities || {};
@@ -89,9 +116,9 @@
         tweet_id: legacy.id_str || r.rest_id,
         text: legacy.full_text || '',
         created_at: legacy.created_at || '',
-        author: userLegacy.name || '',
-        screen_name: userLegacy.screen_name || '',
-        url: 'https://x.com/' + (userLegacy.screen_name || 'i') +
+        author: author.name,
+        screen_name: author.screen_name,
+        url: 'https://x.com/' + (author.screen_name || 'i') +
              '/status/' + (legacy.id_str || r.rest_id),
         media: media,
         urls: urls,

@@ -146,7 +146,26 @@ def serve_media(handler, media_id: int) -> None:
 
 
 def post(handler) -> bool:
+    import json
     path = urlsplit(handler.path).path
+    if path == '/api/export':
+        from .export import ExportError, export_media
+        if not same_origin(handler, 'export'):
+            handler._json(403, {'ok': False, 'error': '请刷新管理页面后重试；若通过代理访问，请打开 NAS 的直接地址操作', 'code':'dashboard_origin_required'})
+            return True
+        try:
+            length = int(handler.headers.get('Content-Length', 0))
+            if not 0 < length <= 4096:
+                raise ValueError('invalid body')
+            data = json.loads(handler.rfile.read(length))
+            if not isinstance(data, dict):
+                raise ValueError('invalid body')
+            result = export_media(handler.store, handler.config,
+                                  data.get('kind', ''), data.get('destination', ''))
+            handler._json(200, result)
+        except (ValueError, TypeError) as error:
+            handler._json(400, {'ok': False, 'error': str(error)})
+        return True
     if path == '/api/storage/policy':
         import json
         if not same_origin(handler, 'storage'):
@@ -183,15 +202,21 @@ def post(handler) -> bool:
         except (ValueError, TypeError) as error:
             handler._json(400, {'ok': False, 'error': str(error)})
         return True
-    match = re.fullmatch(r'/api/downloads/(\d+)/retry', urlsplit(handler.path).path)
+    match = re.fullmatch(r'/api/downloads/(\d+)/(retry|remove)', urlsplit(handler.path).path)
     if not match:
         return False
-    if not same_origin(handler, 'retry'):
+    action = match[2]
+    if not same_origin(handler, action):
         handler._json(403, {'ok': False, 'error': '请刷新管理页面后重试；若通过代理访问，请打开 NAS 的直接地址操作', 'code':'dashboard_origin_required'})
         return True
-    changed = handler.store.retry_media(int(match[1]))
-    handler._json(200 if changed else 409, {'ok': changed,
-                  'message': '已加入重试队列' if changed else '任务不存在或已在下载/已完成'})
+    media_id = int(match[1])
+    if action == 'retry':
+        changed = handler.store.retry_media(media_id)
+        message = '已加入重试队列' if changed else '任务不存在或已在下载/已完成'
+    else:
+        changed = handler.store.remove_media(media_id)
+        message = '已移除失败任务' if changed else '只有失败任务可以移除'
+    handler._json(200 if changed else 409, {'ok': changed, 'message': message})
     return True
 
 
