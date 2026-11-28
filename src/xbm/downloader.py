@@ -28,6 +28,10 @@ _CHUNK = 1024 * 256
 _IDLE_SLEEP = 5.0
 
 
+class SignatureExpired(Exception):
+    """The signed CDN URL is no longer valid; a fresh sync is required."""
+
+
 def to_orig(url: str) -> str:
     """pbs.twimg.com 图片 URL → 原图。"""
     if not url:
@@ -134,9 +138,12 @@ class Downloader:
             try:
                 self._download(job)
             except Exception as e:  # noqa: BLE001 — 失败进重试队列
-                self.store.mark_failed(
-                    job["id"], f"{type(e).__name__}: {e}",
-                    self.cfg.download.max_retries)
+                self._fail(job, e)
+
+    def _fail(self, job: dict, error: Exception) -> None:
+        # Expired signatures can never succeed with the same URL; stop retrying.
+        limit = 1 if isinstance(error, SignatureExpired) else self.cfg.download.max_retries
+        self.store.mark_failed(job["id"], f"{type(error).__name__}: {error}", limit)
 
     def run_once(self) -> int:
         """同步处理一个任务（测试用），返回 1=处理了, 0=无任务。"""
@@ -146,9 +153,7 @@ class Downloader:
         try:
             self._download(job)
         except Exception as e:  # noqa: BLE001
-            self.store.mark_failed(
-                job["id"], f"{type(e).__name__}: {e}",
-                self.cfg.download.max_retries)
+            self._fail(job, e)
         return 1
 
     # ---- 下载 ----
@@ -199,6 +204,8 @@ class Downloader:
         if resume_from:
             headers["Range"] = f"bytes={resume_from}-"
         with self._client.stream("GET", url, headers=headers) as r:
+            if r.status_code in (403, 410):
+                raise SignatureExpired('媒体链接已过期，请在 X 书签页重新同步以刷新链接')
             r.raise_for_status()
             if resume_from and r.status_code == 206:
                 content_range = r.headers.get("content-range", "")

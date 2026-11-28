@@ -467,3 +467,14 @@ test('parser exposes the original author across changed user envelopes', async (
   assert.equal(result.tweets[0].url, 'https://x.com/' + item.handle + '/status/' + id);
  }
 });
+
+test('queued captures are tagged with the target NAS origin', async () => {
+ const h=setup({ok:true,ready:true,url:'https://x.com/i/bookmarks'});
+ h.context.serverUrlForTest='http://192.168.1.10:8765';
+ h.context.chrome.storage.sync.get=async d=>({...(d.serverUrl?{serverUrl:'http://192.168.1.10:8765'}:d),intervalMinutes:60});
+ await vm.runInContext(`enqueue([{tweet_id:'77'}] , 'x:fixture', 'http://192.168.1.10:8765')`,h.context);
+ const queued=h.stored.xbm_pending_queue;
+ assert.equal(queued.length,1);
+ assert.equal(queued[0]._xbm_target,'http://192.168.1.10:8765');
+ assert.equal(queued[0]._xbm_account,'x:fixture');
+});

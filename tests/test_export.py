@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 
 from xbm.config import Config
 from xbm.db import Store
-from xbm.export import ExportError, export_media, resolve_destination
+from xbm.export import ExportError, Exporter, export_media, resolve_destination
 
 
 class ExportTest(unittest.TestCase):
@@ -85,3 +85,31 @@ class ExportTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class BackgroundExportTest(unittest.TestCase):
+    def test_background_job_reaches_done_with_progress(self):
+        case = ExportTest()
+        case.setUp()
+        self.addCleanup(case.tearDown)
+        self.store, self.cfg, self.destination = case.store, case.cfg, case.destination
+        exporter = Exporter()
+        exporter.start()
+        try:
+            job = exporter.submit(self.store, self.cfg, 'photo', str(self.destination))
+            self.assertEqual(job['state'], 'queued')
+            self.assertEqual(job['total'], 2)
+            for _ in range(100):
+                latest = exporter.status(job['id'])
+                if latest['state'] in ('done', 'error'):
+                    break
+                self.store._conn.commit()
+                import time
+                time.sleep(0.02)
+            self.assertEqual(latest['state'], 'done')
+            self.assertEqual(latest['copied'], 2)
+            self.assertEqual(sorted(p.name for p in self.destination.iterdir()),
+                             ['1001_1.jpg', '1002_1.jpg'])
+            self.assertIsNone(exporter.status('invalid'))
+        finally:
+            exporter.close()

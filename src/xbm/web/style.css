@@ -763,6 +763,44 @@ header {
 header > div {
   margin-right: auto;
 }
+.more-menu {
+  position: relative;
+}
+.more-menu > summary {
+  list-style: none;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: white;
+  color: var(--ink);
+  padding: 8px 16px;
+  cursor: pointer;
+  white-space: nowrap;
+  text-align: center;
+}
+.more-menu > summary::-webkit-details-marker {
+  display: none;
+}
+.more-menu[open] > summary {
+  border-color: var(--green);
+}
+.more-menu-list {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  z-index: 20;
+  display: grid;
+  gap: 4px;
+  min-width: 148px;
+  padding: 6px;
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  box-shadow: 0 8px 24px rgba(32, 44, 40, 0.12);
+}
+.more-menu-list button {
+  justify-content: flex-start;
+  text-align: left;
+}
 
 [hidden]{display:none!important}.layout-list{grid-template-columns:1fr}.layout-list .card .text{max-height:4.5em}.cover{width:100%;height:220px;object-fit:contain;background:#eef1f3;border-radius:10px}.card>input[type=checkbox]{width:18px;height:18px;align-self:start}.card>button{margin-top:8px}.tools{flex-wrap:wrap;gap:10px}#selection-count{font-size:13px;color:#667085}
 
@@ -772,3 +810,5 @@ body.locked>aside,body.locked>main{visibility:hidden}
 #login-form{display:grid;gap:12px}#admin-key{width:100%;box-sizing:border-box}
 #pair-result{font-family:ui-monospace,monospace;user-select:all;overflow-wrap:anywhere}
 #paired-clients>div{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 0;border-bottom:1px solid var(--line)}
+
+#articles-result{white-space:pre-wrap;overflow-wrap:anywhere;max-height:320px;overflow:auto;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:12px;margin:12px 0}

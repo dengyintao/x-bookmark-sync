@@ -41,12 +41,18 @@
           <h1 id="title">全部书签</h1>
           <p id="subtitle">值得保存的内容，随时回看。</p>
         </div>
-        <button id="access-open" class="outline">浏览器连接</button>
-        <button id="export-open" class="outline">导出媒体</button>
-        <button id="storage-open" class="outline">存储管理</button>
-        <button id="diagnostics-open" class="outline">连接诊断</button>
-        <button id="ownership-open" class="outline">旧数据归属</button
-        ><button id="refresh" class="outline">↻ 刷新</button>
+        <button id="refresh" class="outline">↻ 刷新</button>
+        <details id="more-menu" class="more-menu">
+          <summary class="outline">更多</summary>
+          <div class="more-menu-list">
+            <button id="export-open" class="outline">导出媒体</button>
+            <button id="storage-open" class="outline">存储管理</button>
+            <button id="ownership-open" class="outline">旧数据归属</button>
+            <button id="diagnostics-open" class="outline">连接诊断</button>
+            <button id="articles-open" class="outline">文章补抓</button>
+            <button id="access-open" class="outline">浏览器连接</button>
+          </div>
+        </details>
       </header>
       <div id="notice" role="status" hidden></div>
       <section class="stats" aria-label="服务概览">
@@ -85,6 +91,8 @@
         </div>
         <div id="library-tools" class="tools">
           <select id="download-filter" aria-label="书签下载状态"><option value="">全部下载状态</option><option value="done">媒体全部已下载</option><option value="incomplete">媒体未完成</option><option value="failed">含失败媒体</option><option value="downloading">正在下载</option><option value="pending">等待下载</option></select>
+          <select id="article-filter" aria-label="文章正文"><option value="">全部文章状态</option><option value="saved">正文已归档</option><option value="missing">正文未归档</option><option value="plain">非文章书签</option></select>
+          <select id="time-filter" aria-label="入库时间"><option value="">全部时间</option><option value="7">最近 7 天</option><option value="30">最近 30 天</option><option value="365">最近一年</option></select>
           <select id="layout" aria-label="展示形式"><option value="stream">流式阅读</option><option value="cards">卡片</option><option value="list">紧凑列表</option><option value="preview">媒体预览</option></select>
           <select id="trash" aria-label="书签范围"><option value="0">书签库</option><option value="1">回收站</option></select>
           <button id="select-page" class="outline">选择本页</button><button id="delete-selected" class="outline" disabled>删除所选</button>
@@ -185,6 +193,11 @@
       <input id="export-destination" type="text" placeholder="/vol1/导出" autocomplete="off" spellcheck="false">
       <p id="export-result" role="status"></p>
       <div class="ownership-actions"><button id="export-close" class="outline">关闭</button><button id="export-submit">开始导出</button></div>
+    </dialog>
+    <dialog id="articles-dialog"><h2>补抓未归档文章</h2>
+      <p class="view-note">列出标记为长文章但正文未归档的书签。补抓需要在 NAS 上先运行 <code>xbm auth login</code> 登录 X，且受 X 限流影响；没有完整正文的书签不会假装成功。</p>
+      <div id="articles-result" role="status"></div>
+      <div class="ownership-actions"><button id="articles-close" class="outline">关闭</button><button id="articles-fetch" disabled>补抓前 20 篇</button></div>
     </dialog>
     <dialog id="storage-dialog"><h2>存储管理</h2>
       <div id="storage-result" role="status"></div>

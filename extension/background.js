@@ -106,14 +106,14 @@ async function pushToServer(serverUrl, tweets, account = '') {
   return receipt;
 }
 
-async function enqueueUnlocked(tweets, account = '') {
+async function enqueueUnlocked(tweets, account = '', target = '') {
   const data = await chrome.storage.local.get({ [QUEUE_KEY]: [] });
-  const q = Array.from(new Map(data[QUEUE_KEY].concat(tweets.map(t => ({...t, _xbm_account: account}))).map(t => [(t._xbm_account || '') + ':' + t.tweet_id, t])).values());
+  const q = Array.from(new Map(data[QUEUE_KEY].concat(tweets.map(t => ({...t, _xbm_account: account, _xbm_target: target}))).map(t => [(t._xbm_target || '') + ':' + (t._xbm_account || '') + ':' + t.tweet_id, t])).values());
   // Persist before network I/O. Never silently discard the oldest bookmarks.
   await chrome.storage.local.set({ [QUEUE_KEY]: q });
 }
 
-function enqueue(tweets, account = '') { return serializeQueue(() => enqueueUnlocked(tweets, account)); }
+function enqueue(tweets, account = '', target = '') { return serializeQueue(() => enqueueUnlocked(tweets, account, target)); }
 function flushQueue(serverUrl) {
   if (deliveryWork) return deliveryWork;
   deliveryWork = flushQueueUnlocked(serverUrl).finally(() => { deliveryWork = null; });
@@ -122,7 +122,10 @@ function flushQueue(serverUrl) {
 async function flushQueueUnlocked(serverUrl) {
   // Snapshot this delivery run. Network waits must never block durable captures.
   const data = await serializeQueue(() => chrome.storage.local.get({ [QUEUE_KEY]: [] }));
-  let q = data[QUEUE_KEY];
+  const target = nasOrigin(serverUrl);
+  const own = data[QUEUE_KEY].filter(t => !t._xbm_target || t._xbm_target === target);
+  const foreign = data[QUEUE_KEY].length - own.length;
+  let q = own;
   while (q.length) {
     const account = q[0]._xbm_account || '';
     let length = 0;
@@ -139,7 +142,10 @@ async function flushQueueUnlocked(serverUrl) {
     q = q.slice(batch.length);
   }
   const status = await chrome.storage.local.get({ [STATUS_KEY]: {}, [QUEUE_KEY]: [] });
-  if (!status[QUEUE_KEY].length && status[STATUS_KEY] && status[STATUS_KEY].state === 'pending_delivery') {
+  if (foreign && status[STATUS_KEY] && status[STATUS_KEY].state !== 'error') {
+    await saveStatus({ ...status[STATUS_KEY], state: 'pending_delivery',
+      error: `有 ${foreign} 条待传数据属于其他 NAS，请到扩展设置选择迁移或保留` });
+  } else if (!status[QUEUE_KEY].length && status[STATUS_KEY] && status[STATUS_KEY].state === 'pending_delivery') {
     await saveStatus({ ...status[STATUS_KEY], state: 'idle', error: '', lastDeliveredAt: Date.now() });
   }
 }
@@ -169,6 +175,7 @@ function runSync(opts) {
 async function runSyncOnce(opts) {
   opts = opts || {};
   const cfg = await getConfig();
+  const target = nasOrigin(cfg.serverUrl);
   const previous = await chrome.storage.local.get({ [STATUS_KEY]: {} });
   if (opts.automatic && previous[STATUS_KEY].state === 'needs_login') return { ok: false, needsLogin: true };
   // 先把积压队列推出去
@@ -196,7 +203,7 @@ async function runSyncOnce(opts) {
       error: res.reason === 'end' ? '' : '本轮未捕获书签，尚不能确认书签为空。请检查页面与采集诊断。' });
     return { ok: true, count: 0, noCapture: true };
   }
-  if (res.tweets && res.tweets.length) await enqueue(res.tweets, res.account);
+  if (res.tweets && res.tweets.length) await enqueue(res.tweets, res.account, target);
   let deliveryError = '';
   try { await flushQueue(cfg.serverUrl); } catch (e) { deliveryError = e.message; }
   const remaining = await chrome.storage.local.get({[QUEUE_KEY]: []});
@@ -250,10 +257,10 @@ chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
   if (msg && msg.type === 'tweets-captured' && msg.tweets && msg.tweets.length) {
     (async function () {
       if (!validAccount(msg.account)) throw new Error('无法识别捕获数据所属的 X 账户，请刷新书签页后重试');
-      await enqueue(msg.tweets, msg.account);
+      const cfg = await getConfig();
+      await enqueue(msg.tweets, msg.account, nasOrigin(cfg.serverUrl));
       sendResponse({ ok: true });
       if (!syncWork) await saveStatus({ state: 'pending_delivery', account: msg.account, lastCollectedAt: Date.now() });
-      const cfg = await getConfig();
       try { await flushQueue(cfg.serverUrl); }
       catch (e) { if (!syncWork) await saveStatus({ state: 'pending_delivery', error: e.message }); }
     })().catch(e => {

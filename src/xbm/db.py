@@ -269,6 +269,16 @@ class Store:
         with self._lock, self._conn:
             _upsert_article(self._conn, tweet_id, title, markdown, source, time.time())
 
+    def article_candidates(self, limit: int = 100) -> list[dict[str, Any]]:
+        """Bookmarks marked as articles whose full body is not archived yet."""
+        with self._lock:
+            rows = self._conn.execute(
+                """SELECT t.tweet_id,t.url,t.created_at FROM tweets t
+                   WHERE t.has_article=1 AND t.deleted_at=0 AND t.purged_at=0
+                     AND NOT EXISTS (SELECT 1 FROM articles a WHERE a.tweet_id=t.tweet_id)
+                   ORDER BY t.synced_at DESC LIMIT ?""", (max(1, min(limit, 500)),)).fetchall()
+        return [dict(row) for row in rows]
+
     def get_article(self, tweet_id: str) -> dict[str, Any] | None:
         with self._lock:
             row = self._conn.execute(
@@ -355,6 +365,26 @@ class Store:
                 (status, retries, error[:500], next_at, media_id),
             )
             self._conn.commit()
+
+    def stale_signature_media(self) -> list[dict[str, Any]]:
+        """Failed tasks whose signed CDN link expired and needs a fresh sync."""
+        with self._lock:
+            rows = self._conn.execute(
+                """SELECT id,tweet_id,kind FROM media_files
+                   WHERE status='failed' AND error LIKE '%媒体链接已过期%' ORDER BY id"""
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def mark_for_refresh(self, ids: list[int]) -> int:
+        """Retire stale tasks so a later sync can enqueue the fresh URL."""
+        if not isinstance(ids, list) or not 1 <= len(ids) <= 500 or any(
+                not isinstance(value, int) or value <= 0 for value in ids):
+            raise ValueError('请选择有效的过期任务')
+        marks = ','.join('?' for _ in ids)
+        with self._lock, self._conn:
+            cur = self._conn.execute(
+                f"UPDATE media_files SET status='removed', error='等待重新同步获取新链接' WHERE id IN ({marks}) AND status='failed'", ids)
+            return cur.rowcount
 
     def exportable_media(self, kind: str = "") -> list[dict[str, Any]]:
         """Downloaded, visible media rows eligible for a type-based export."""
@@ -448,8 +478,20 @@ class Store:
                                   WHERE id=? AND status='downloading'""",
                                (received, total, speed, time.time(), media_id))
 
-    def list_bookmarks(self, query: str = "", kind: str = "", limit: int = 24, offset: int = 0, status: str = "", trash: bool = False) -> dict:
+    def list_bookmarks(self, query: str = "", kind: str = "", limit: int = 24, offset: int = 0, status: str = "", trash: bool = False, article: str = "", since: float | None = None, until: float | None = None) -> dict:
         where, args = ["t.deleted_at>0 AND t.purged_at=0" if trash else "t.deleted_at=0 AND t.purged_at=0"], []
+        if article == 'saved':
+            where.append("EXISTS (SELECT 1 FROM articles a WHERE a.tweet_id=t.tweet_id)")
+        elif article == 'missing':
+            where.append("t.has_article=1 AND NOT EXISTS (SELECT 1 FROM articles a WHERE a.tweet_id=t.tweet_id)")
+        elif article == 'plain':
+            where.append("t.has_article=0")
+        if since is not None:
+            where.append("t.synced_at>=?")
+            args.append(since)
+        if until is not None:
+            where.append("t.synced_at<=?")
+            args.append(until)
         if status == 'done':
             where.append("EXISTS (SELECT 1 FROM media_files m WHERE m.tweet_id=t.tweet_id AND m.status!='removed') AND NOT EXISTS (SELECT 1 FROM media_files m WHERE m.tweet_id=t.tweet_id AND m.status!='removed' AND m.status!='done')")
         elif status == 'incomplete':

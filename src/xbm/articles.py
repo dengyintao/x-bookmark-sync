@@ -177,6 +177,50 @@ def _as_mapping(value: Any) -> dict[str, Any] | None:
     return data if isinstance(data, dict) else None
 
 
+def fetch_missing_articles(store: Any, config: Any, limit: int = 20,
+                           client: Any = None) -> dict[str, Any]:
+    """Fetch article bodies for bookmarks missing them; return a summary.
+
+    Uses the same authenticated twifork client as the CLI. When no login is
+    available the call fails fast with an actionable message instead of
+    pretending articles were archived.
+    """
+    import asyncio
+    from .auth import make_client
+
+    candidates = store.article_candidates(limit)
+    if not candidates:
+        return {'ok': True, 'total': 0, 'saved': 0, 'failed': 0,
+                'message': '没有待补抓的文章书签'}
+    if client is None:
+        try:
+            client = make_client(Path(config.state_dir))
+        except FileNotFoundError:
+            raise ValueError('缺少 X 登录 cookie，请先在 NAS 上执行 xbm auth login')
+
+    saved, failed, errors = 0, 0, []
+    for row in candidates:
+        tweet_id = row['tweet_id']
+        try:
+            markdown = asyncio.run(fetch_article(tweet_id, client=client))
+            if not markdown:
+                failed += 1
+                if len(errors) < 5:
+                    errors.append(f'{tweet_id}: 未取得正文')
+                continue
+            title = next((line[2:].strip() for line in markdown.splitlines()
+                          if line.startswith('# ')), '')
+            store.save_article(tweet_id, title, markdown, source='twifork')
+            save_article(config.media_dir, tweet_id, markdown)
+            saved += 1
+        except (OSError, ValueError) as error:
+            failed += 1
+            if len(errors) < 5:
+                errors.append(f'{tweet_id}: {type(error).__name__}')
+    return {'ok': True, 'total': len(candidates), 'saved': saved,
+            'failed': failed, 'errors': errors}
+
+
 async def fetch_article(tweet_id: str, *, state_dir: str | Path | None = None,
                         client: Any = None) -> str | None:
     """Best-effort fetch through an authenticated twifork client.

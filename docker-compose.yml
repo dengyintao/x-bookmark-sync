@@ -1,0 +1,12 @@
+services:
+  xbm:
+    build: .
+    image: x-bookmark-sync:local
+    container_name: xbm
+    restart: unless-stopped
+    ports:
+      - "8765:8765"
+    volumes:
+      - ./docker-data:/data
+    environment:
+      TZ: Asia/Shanghai

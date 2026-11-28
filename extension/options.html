@@ -27,6 +27,10 @@ button.ghost{background:#fff;color:#333;margin-left:8px}
 <button id="test" class="ghost">测试连接</button>
 </div>
 <div id="msg"></div>
+<details id="queueDetails"><summary>待传数据与目标 NAS</summary>
+<p id="queueInfo">正在读取待传数据…</p>
+<button id="migrateQueue" class="ghost" hidden>把其他 NAS 的待传数据迁到当前地址</button>
+</details>
 <h3>最近任务记录</h3><button id="refreshHistory" class="ghost">刷新记录</button><div id="history"></div>
 <script src="connection.js"></script>
 <script src="options.js"></script>

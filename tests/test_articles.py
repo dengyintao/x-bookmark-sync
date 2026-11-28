@@ -161,6 +161,13 @@ class ArticleHTTP(unittest.TestCase):
         with self.assertRaises(HTTPError):
             self.get('/api/article/7')
 
+    def test_missing_articles_are_listed_for_backfill(self):
+        self.ingest({'tweets': [{'tweet_id': '7', 'has_article': True}]})
+        self.ingest({'tweets': [{'tweet_id': '8', 'article': BLOCKS}]})
+        missing = self.get('/api/articles/missing')
+        self.assertEqual([item['tweet_id'] for item in missing['items']], ['7'])
+        self.assertEqual(missing['total'], 1)
+
     def test_article_is_scoped_to_its_x_account(self):
         self.ingest({'account': 'x:first', 'tweets': [
             {'tweet_id': '42', 'article': BLOCKS}]})
@@ -249,3 +256,30 @@ class ArticleCommand(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+class ArticleBackfill(unittest.TestCase):
+    def test_fetch_missing_articles_saves_body_and_skips_empty(self):
+        from xbm.articles import fetch_missing_articles
+        from xbm.db import Store
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = Config(data_root=root / 'data')
+            store = Store(cfg.state_dir / 'xbm.db')
+            for tweet_id in ('42', '43'):
+                store.record_tweet({'tweet_id': tweet_id, 'text': 'teaser'})
+                store._conn.execute('UPDATE tweets SET has_article=1 WHERE tweet_id=?', (tweet_id,))
+            store._conn.commit()
+
+            async def only_first(tweet_id, *, client=None):
+                return '# Recovered\n\nBody\n' if tweet_id == '42' else None
+
+            with patch('xbm.articles.fetch_article', side_effect=only_first):
+                result = fetch_missing_articles(store, cfg, limit=10, client=object())
+
+            self.assertEqual((result['total'], result['saved'], result['failed']), (2, 1, 1))
+            self.assertEqual(store.get_article('42')['title'], 'Recovered')
+            self.assertIsNone(store.get_article('43'))
+            self.assertIn('Recovered', (cfg.media_dir / '42' / 'article.md').read_text(encoding='utf-8'))
+            self.assertEqual(store.article_candidates(), [{'tweet_id': '43', 'url': '', 'created_at': ''}])
+            store.close()

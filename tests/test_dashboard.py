@@ -49,6 +49,20 @@ class DashboardTest(unittest.TestCase):
         self.assertEqual(self.get('/api/bookmarks?q=%27%20OR%201%3D1--')['total'], 0)
         self.assertEqual(self.get('/api/bookmarks?offset=100')['items'], [])
 
+    def test_article_and_time_filters(self):
+        with self.store._lock, self.store._conn:
+            self.store._conn.execute("UPDATE tweets SET has_article=1 WHERE tweet_id='100'")
+        self.store.save_article('200', '已归档', '# T\n\n正文')
+        self.assertEqual(self.get('/api/bookmarks?article=missing')['total'], 1)
+        self.assertEqual(self.get('/api/bookmarks?article=missing')['items'][0]['tweet_id'], '100')
+        self.assertEqual(self.get('/api/bookmarks?article=saved')['items'][0]['tweet_id'], '200')
+        self.assertEqual(self.get('/api/bookmarks?article=plain')['total'], 1)
+        self.assertEqual(self.get('/api/bookmarks?since=4102444800')['total'], 0)
+        self.assertEqual(self.get('/api/bookmarks?until=4102444800')['total'], 2)
+        with self.assertRaises(HTTPError) as error:
+            self.get('/api/bookmarks?article=bogus')
+        self.assertEqual(error.exception.code, 400)
+
     def test_receipts_distinguish_received_duplicates_and_queued(self):
         ingest_payload({'tweets': [{'tweet_id': '100'}]}, self.store)
         rows = self.get('/api/runs')['items']

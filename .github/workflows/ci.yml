@@ -39,6 +39,23 @@ jobs:
           node -e "JSON.parse(require('fs').readFileSync('extension/manifest.json','utf8'))"
           node --test tests/*.test.cjs
 
+  docker:
+    needs: test
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build container image
+        run: docker build -t xbm-test .
+      - name: Smoke test container health
+        run: |
+          docker run -d --name xbm-smoke -p 18765:8765 xbm-test
+          for i in $(seq 1 20); do
+            if curl -fsS http://127.0.0.1:18765/api/health; then exit 0; fi
+            sleep 2
+          done
+          docker logs xbm-smoke
+          exit 1
+
   build:
     needs: test
     runs-on: ubuntu-22.04

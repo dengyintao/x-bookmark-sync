@@ -187,3 +187,25 @@ class DiskSpaceTest(unittest.TestCase):
             self.assertEqual(store.list_downloads()['items'][0]['retries'],0)
             worker.stop()
             store.close()
+
+
+class ExpiredSignatureTest(unittest.TestCase):
+    def test_stale_tasks_are_listed_and_retired_for_resync(self):
+        from xbm.config import Config, DownloadConfig
+        from xbm.db import Store
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = Config(data_root=root / 'data', download=DownloadConfig(dir=str(root / 'media')))
+            store = Store(cfg.state_dir / 'xbm.db')
+            store.record_tweet({'tweet_id': '42'})
+            store.add_media('42', 'photo', 'https://example.invalid/expired')
+            media_id = store.media_for_tweet('42')[0]['id']
+            store.mark_failed(media_id, 'SignatureExpired: 媒体链接已过期，请在 X 书签页重新同步以刷新链接', 1)
+            stale = store.stale_signature_media()
+            self.assertEqual([row['id'] for row in stale], [media_id])
+            self.assertEqual(store.mark_for_refresh([media_id]), 1)
+            self.assertEqual(store.stale_signature_media(), [])
+            with self.assertRaises(ValueError):
+                store.mark_for_refresh(['not-an-int'])
+            store.close()

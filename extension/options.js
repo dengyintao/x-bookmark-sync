@@ -20,6 +20,7 @@ document.getElementById('save').addEventListener('click', async function () {
   await chrome.storage.sync.set({ serverUrl: serverUrl, intervalMinutes: intervalMinutes });
   chrome.alarms.create('xbm-sync', { periodInMinutes: intervalMinutes });
   setMsg('已保存');
+  await showQueueTargets();
   } catch (e) { setMsg(e.message); }
 });
 document.getElementById('test').addEventListener('click', async function () {
@@ -39,7 +40,38 @@ document.getElementById('test').addEventListener('click', async function () {
   }
 });
 function setMsg(t) { document.getElementById('msg').textContent = t; }
-load();
+
+async function showQueueTargets() {
+  const queueKey = 'xbm_pending_queue';
+  const data = await chrome.storage.local.get({ [queueKey]: [] });
+  const groups = {};
+  for (const t of data[queueKey]) {
+    const target = t._xbm_target || '旧版本数据（未标记目标）';
+    groups[target] = (groups[target] || 0) + 1;
+  }
+  const entries = Object.entries(groups);
+  const info = document.getElementById('queueInfo');
+  const migrate = document.getElementById('migrateQueue');
+  if (!entries.length) { info.textContent = '当前没有待传数据。'; migrate.hidden = true; return; }
+  const current = document.getElementById('serverUrl').value.trim().replace(/\/+$/, '');
+  let origin = '';
+  try { origin = nasOrigin(current); } catch (_) {}
+  const foreign = entries.filter(([target]) => target !== origin && target !== '旧版本数据（未标记目标）');
+  info.textContent = entries.map(([target, count]) => `${target}：${count} 条`).join('\n');
+  migrate.hidden = !foreign.length || !origin;
+  migrate.textContent = `把 ${foreign.reduce((n, [, c]) => n + c, 0)} 条待传数据迁到 ${origin}`;
+}
+document.getElementById('migrateQueue').addEventListener('click', async () => {
+  const queueKey = 'xbm_pending_queue';
+  const current = document.getElementById('serverUrl').value.trim().replace(/\/+$/, '');
+  let origin;
+  try { origin = nasOrigin(current); } catch (e) { setMsg(e.message); return; }
+  if (!confirm('这些待传数据原本属于另一个 NAS。迁移后会投递到当前地址 ' + origin + '，原 NAS 将不再收到。确认继续？')) return;
+  await chrome.storage.local.set({ [queueKey]: (await chrome.storage.local.get({ [queueKey]: [] }))[queueKey].map(t => ({...t, _xbm_target: origin})) });
+  setMsg('已迁移待传数据的目标 NAS。');
+  await showQueueTargets();
+});
+load().then(showQueueTargets);
 
 async function loadHistory() {
   const data = await chrome.storage.local.get({ xbm_task_history: [], xbm_sync_status: {} });

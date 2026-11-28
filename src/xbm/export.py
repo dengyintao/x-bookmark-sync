@@ -6,10 +6,13 @@ bodies, author information) are never written to the destination.
 from __future__ import annotations
 
 import os
+import queue
+import re
 import shutil
+import threading
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from .config import Config
 from .db import Store
@@ -67,18 +70,24 @@ def _unique_target(destination: Path, name: str) -> Path:
     raise ExportError('同名文件过多，无法继续导出')
 
 
-def export_media(store: Store, config: Config, kind: str, destination: str) -> dict[str, Any]:
-    """Copy downloaded media of ``kind`` into ``destination``; return a summary."""
+def exportable_rows(store: Store, kind: str) -> list[dict[str, Any]]:
+    """Resolve and validate an export request, returning the rows to copy."""
     if kind not in KINDS:
         raise ExportError('无效的媒体类型')
-    target_dir = resolve_destination(destination, config)
-    media_root = config.media_dir.resolve()
     # HLS bookmarks are stored as mp4 files, so "video" covers both kinds.
     rows = (store.exportable_media('video') + store.exportable_media('hls')
             if kind == 'video' else store.exportable_media(kind))
     rows.sort(key=lambda row: row['id'])
+    return rows
+
+
+def copy_rows(rows: list[dict[str, Any]], config: Config, target_dir: Path,
+              progress: Callable[[int, int, int], None] | None = None) -> dict[str, Any]:
+    """Copy rows into ``target_dir``; report progress after every file."""
+    media_root = config.media_dir.resolve()
     copied, skipped = 0, 0
     errors: list[str] = []
+    total = len(rows)
     for row in rows:
         name = Path(row['local_path'] or '').name
         try:
@@ -99,11 +108,88 @@ def export_media(store: Store, config: Config, kind: str, destination: str) -> d
             skipped += 1
             if len(errors) < 5:
                 errors.append(f'{name or row["id"]}: {type(error).__name__}')
+        if progress:
+            progress(copied, skipped, total)
     return {
         'ok': True,
         'destination': str(target_dir),
-        'total': len(rows),
+        'total': total,
         'copied': copied,
         'skipped': skipped,
         'errors': errors,
     }
+
+
+def export_media(store: Store, config: Config, kind: str, destination: str) -> dict[str, Any]:
+    """Synchronous export kept for callers and tests."""
+    target_dir = resolve_destination(destination, config)
+    rows = exportable_rows(store, kind)
+    return copy_rows(rows, config, target_dir)
+
+
+class Exporter:
+    """Background job runner so large exports never block an HTTP request."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._jobs: dict[str, dict[str, Any]] = {}
+        self._queue: queue.Queue = queue.Queue()
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> None:
+        if self._thread and self._thread.is_alive():
+            return
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._work, name='xbm-export', daemon=True)
+        self._thread.start()
+
+    def close(self) -> None:
+        self._stop.set()
+        if self._thread:
+            self._thread.join(timeout=2)
+
+    def submit(self, store: Store, config: Config, kind: str, destination: str) -> dict[str, Any]:
+        """Validate synchronously, then enqueue; returns the initial job state."""
+        target_dir = resolve_destination(destination, config)  # fail fast for bad input
+        rows = exportable_rows(store, kind)
+        job_id = uuid.uuid4().hex
+        job = {
+            'id': job_id, 'state': 'queued', 'kind': kind,
+            'destination': str(target_dir), 'total': len(rows),
+            'copied': 0, 'skipped': 0, 'errors': [],
+        }
+        with self._lock:
+            self._jobs[job_id] = job
+        self._queue.put((job_id, rows, config, target_dir))
+        return dict(job)
+
+    def status(self, job_id: str) -> dict[str, Any] | None:
+        if not re.fullmatch(r'[a-f0-9]{32}', job_id or ''):
+            return None
+        with self._lock:
+            job = self._jobs.get(job_id)
+            return dict(job) if job else None
+
+    def _work(self) -> None:
+        while not self._stop.is_set():
+            try:
+                job_id, rows, config, target_dir = self._queue.get(timeout=1)
+            except queue.Empty:
+                continue
+            with self._lock:
+                self._jobs[job_id]['state'] = 'running'
+
+            def progress(copied: int, skipped: int, total: int) -> None:
+                with self._lock:
+                    job = self._jobs.get(job_id)
+                    if job:
+                        job.update(copied=copied, skipped=skipped, total=total)
+
+            try:
+                result = copy_rows(rows, config, target_dir, progress)
+                with self._lock:
+                    self._jobs[job_id].update(state='done', **{k: result[k] for k in ('copied', 'skipped', 'errors', 'total')})
+            except Exception as error:  # noqa: BLE001 - surface in job state, never leak a traceback
+                with self._lock:
+                    self._jobs[job_id].update(state='error', error=str(error)[:200])

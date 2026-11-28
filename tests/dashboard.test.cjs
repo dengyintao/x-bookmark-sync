@@ -175,5 +175,18 @@ test('media export wizard submits kind and destination with origin guard', async
  assert.match(source, /async?\s*\(\)\s*=>\s*\{[\s\S]*?\/api\/export/);
  assert.match(source, /X-XBM-Action':'export'/);
  assert.match(source, /body:JSON\.stringify\(\{kind, destination\}\)/);
- assert.match(source, /已复制 \$\{result\.copied\} 个文件/);
+ assert.match(source, /function exportProgress\(job\)/);
+ assert.match(source, /api\('\/api\/export\/' \+ job\.id\)/);
+ assert.match(source, /已复制 \$\{job\.copied\} 个文件/);
+});
+
+test('article backfill wizard and richer bookmark filters exist', () => {
+ const fs = require('fs');
+ const html = fs.readFileSync(require('path').join(__dirname, '../src/xbm/web/index.html'), 'utf8');
+ for (const id of ['articles-open','articles-dialog','articles-fetch','article-filter','time-filter']) {
+  assert.ok(html.includes('id="' + id + '"'), 'missing ' + id);
+ }
+ assert.match(source, /params\.set\("article", \$\("article-filter"\)\.value\)/);
+ assert.match(source, /\/api\/articles\/missing/);
+ assert.match(source, /\/api\/articles\/fetch/);
 });

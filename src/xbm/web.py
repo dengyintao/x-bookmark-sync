@@ -46,6 +46,16 @@ def get(handler) -> bool:
         handler.end_headers()
         handler.wfile.write(body)
         return True
+    if path == '/api/articles/missing':
+        try:
+            limit = int(query.get('limit', ['100'])[0])
+            if not 1 <= limit <= 500:
+                raise ValueError('invalid limit')
+            items = handler.store.article_candidates(limit)
+            handler._json(200, {'ok': True, 'items': items, 'total': len(items)})
+        except ValueError as error:
+            handler._json(400, {'ok': False, 'error': str(error)})
+        return True
     if path in {'/api/bookmarks', '/api/runs', '/api/downloads'}:
         try:
             limit, offset = page_args(query)
@@ -56,8 +66,23 @@ def get(handler) -> bool:
                 status = query.get('status', [''])[0]
                 if status not in {'', 'done', 'incomplete', 'failed', 'pending', 'downloading'}:
                     raise ValueError('invalid bookmark download status')
+                article = query.get('article', [''])[0]
+                if article not in {'', 'saved', 'missing', 'plain'}:
+                    raise ValueError('invalid article filter')
+                bounds = {}
+                for name in ('since', 'until'):
+                    value = query.get(name, [''])[0]
+                    if value:
+                        number = float(value)
+                        if not -1e12 <= number <= 1e12:
+                            raise ValueError(f'invalid {name}')
+                        bounds[name] = number
+                if 'since' in bounds and 'until' in bounds and bounds['since'] > bounds['until']:
+                    raise ValueError('since must not exceed until')
                 result = handler.store.list_bookmarks(query.get('q', [''])[0][:300], kind, limit, offset,
-                                                     status, query.get('trash', ['0'])[0] == '1')
+                                                     status, query.get('trash', ['0'])[0] == '1',
+                                                     article=article, since=bounds.get('since'),
+                                                     until=bounds.get('until'))
             elif path == '/api/runs':
                 result = handler.store.list_runs(limit, offset)
             else:
@@ -68,6 +93,14 @@ def get(handler) -> bool:
             handler._json(200, {'ok': True, **result})
         except ValueError as error:
             handler._json(400, {'ok': False, 'error': str(error)})
+        return True
+    match = re.fullmatch(r'/api/export/([a-f0-9]{32})', path)
+    if match:
+        job = handler.exporter.status(match[1])
+        if not job:
+            handler._json(404, {'ok': False, 'error': '导出任务不存在或服务已重启'})
+        else:
+            handler._json(200, {'ok': True, **job})
         return True
     match = re.fullmatch(r'/api/article/(\d{1,30})', path)
     if match:
@@ -149,7 +182,7 @@ def post(handler) -> bool:
     import json
     path = urlsplit(handler.path).path
     if path == '/api/export':
-        from .export import ExportError, export_media
+        from .export import ExportError
         if not same_origin(handler, 'export'):
             handler._json(403, {'ok': False, 'error': '请刷新管理页面后重试；若通过代理访问，请打开 NAS 的直接地址操作', 'code':'dashboard_origin_required'})
             return True
@@ -160,10 +193,30 @@ def post(handler) -> bool:
             data = json.loads(handler.rfile.read(length))
             if not isinstance(data, dict):
                 raise ValueError('invalid body')
-            result = export_media(handler.store, handler.config,
-                                  data.get('kind', ''), data.get('destination', ''))
-            handler._json(200, result)
+            job = handler.exporter.submit(handler.store, handler.config,
+                                          data.get('kind', ''), data.get('destination', ''))
+            handler._json(202, {'ok': True, **job})
         except (ValueError, TypeError) as error:
+            handler._json(400, {'ok': False, 'error': str(error)})
+        return True
+    if path == '/api/articles/fetch':
+        from .articles import fetch_missing_articles
+        if not same_origin(handler, 'articles'):
+            handler._json(403, {'ok': False, 'error': '请刷新管理页面后重试', 'code': 'dashboard_origin_required'})
+            return True
+        try:
+            limit = int(handler.headers.get('Content-Length', 0))
+            if not 0 < limit <= 1024:
+                raise ValueError('invalid body')
+            data = json.loads(handler.rfile.read(limit))
+            if not isinstance(data, dict):
+                raise ValueError('invalid body')
+            count = data.get('limit', 20)
+            if not isinstance(count, int) or not 1 <= count <= 50:
+                raise ValueError('每次最多补抓 50 篇')
+            result = fetch_missing_articles(handler.store, handler.config, count)
+            handler._json(200, result)
+        except ValueError as error:
             handler._json(400, {'ok': False, 'error': str(error)})
         return True
     if path == '/api/storage/policy':
@@ -199,6 +252,26 @@ def post(handler) -> bool:
             else:
                 changed = handler.store.set_deleted(data.get('ids'), path.endswith('/restore'))
                 handler._json(200, {'ok': True, 'changed': changed})
+        except (ValueError, TypeError) as error:
+            handler._json(400, {'ok': False, 'error': str(error)})
+        return True
+    if path == '/api/downloads/refresh-stale':
+        if not same_origin(handler, 'refresh-stale'):
+            handler._json(403, {'ok': False, 'error': '请刷新管理页面后重试', 'code': 'dashboard_origin_required'})
+            return True
+        try:
+            length = int(handler.headers.get('Content-Length', 0))
+            if not 0 < length <= 4096:
+                raise ValueError('invalid body')
+            data = json.loads(handler.rfile.read(length))
+            if not isinstance(data, dict):
+                raise ValueError('invalid body')
+            ids = data.get('ids')
+            if not isinstance(ids, list):
+                raise ValueError('请选择要刷新的任务')
+            changed = handler.store.mark_for_refresh(ids)
+            handler._json(200, {'ok': True, 'changed': changed,
+                                'message': '已移除 %d 个过期任务，请在 X 书签页重新同步以获取新链接' % changed})
         except (ValueError, TypeError) as error:
             handler._json(400, {'ok': False, 'error': str(error)})
         return True

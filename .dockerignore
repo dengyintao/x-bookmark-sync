@@ -1,0 +1,15 @@
+.git
+.workbuddy
+.venv
+build
+dist
+*.fpk
+**/__pycache__
+*.pyc
+tests
+docker-data
+README.md
+DESIGN.md
+PRIVACY.md
+packaging
+extension

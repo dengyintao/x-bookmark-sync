@@ -468,7 +468,9 @@ function downloads() {
         ),
       );
     const error = el("td", `已重试 ${item.retries} 次`);
+    const expired = typeof item.error === "string" && item.error.includes("媒体链接已过期");
     if (item.error) error.append(el("small", item.error, "error"));
+    if (expired) error.append(el("small", "请在 X 书签页重新同步以刷新链接，然后移除此任务。", "error"));
     if (item.next_retry_at > Date.now() / 1000)
       error.append(el("small", "下次尝试：" + date(item.next_retry_at)));
     const action = el("td");
@@ -571,6 +573,9 @@ async function load(append = false) {
     params.set("kind", $("filter").value);
     params.set("status", $("download-filter").value);
     params.set("trash", $("trash").value);
+    params.set("article", $("article-filter").value);
+    const days = Number($("time-filter").value);
+    if (days) params.set("since", String(Date.now() / 1000 - days * 86400));
   }
   if (view === "downloads") params.set("status", $("filter").value);
   try {
@@ -660,7 +665,7 @@ $('layout').addEventListener('change', () => {
   render();
   if (layout === "stream") setTimeout(maybeLoadMore, 0);
 });
-for (const id of ['download-filter','trash']) $(id).addEventListener('change', () => {offset=0;load();});
+for (const id of ['download-filter','trash','article-filter','time-filter']) $(id).addEventListener('change', () => {offset=0;load();});
 $('select-page').addEventListener('click', () => { if(selectedIds.size === items.length) selectedIds.clear(); else items.forEach(i => selectedIds.add(i.tweet_id));selectionStatus();render(); });
 $('delete-selected').addEventListener('click', () => changeBookmarks([...selectedIds]));
 $("search-form").addEventListener("submit", (e) => {
@@ -680,6 +685,9 @@ $("prev").addEventListener("click", () => {
 $("next").addEventListener("click", () => {
   offset += limit;
   load();
+});
+document.querySelectorAll(".more-menu-list button").forEach(btn => {
+  btn.addEventListener("click", () => { $("more-menu").open = false; });
 });
 $("refresh").addEventListener("click", () => {
   notice();
@@ -1061,6 +1069,14 @@ $('export-open').onclick = () => {
   $('export-result').textContent = '';
   $('export-dialog').showModal();
 };
+function exportProgress(job) {
+  if (job.state === 'queued') return `导出任务已排队，共 ${job.total} 个文件…`;
+  if (job.state === 'running') return `正在复制 ${job.copied}/${job.total} 个文件…`;
+  if (job.state === 'error') return `导出失败：${job.error || '未知错误'}`;
+  return `已复制 ${job.copied} 个文件到 ${job.destination}`
+    + (job.skipped ? `，跳过 ${job.skipped} 个` : '')
+    + (job.errors && job.errors.length ? `。部分失败：${job.errors.join('；')}` : '。');
+}
 $('export-submit').onclick = async () => {
   const submit = $('export-submit');
   const kind = $('export-kind').value;
@@ -1070,16 +1086,20 @@ $('export-submit').onclick = async () => {
     `把${$("export-kind").selectedOptions[0].textContent}导出到 ${destination}？只复制媒体文件，不会覆盖同名文件。`
   )) return;
   submit.disabled = true;
-  $('export-result').textContent = '正在复制，请稍候…';
+  $('export-result').textContent = '正在提交导出任务…';
   try {
-    const result = await api('/api/export', {
+    const job = await api('/api/export', {
       method:'POST',
       headers:{'Content-Type':'application/json','X-XBM-Action':'export'},
       body:JSON.stringify({kind, destination}),
     });
-    $('export-result').textContent = `已复制 ${result.copied} 个文件到 ${result.destination}`
-      + (result.skipped ? `，跳过 ${result.skipped} 个` : '')
-      + (result.errors && result.errors.length ? `。部分失败：${result.errors.join('；')}` : '。');
+    $('export-result').textContent = exportProgress(job);
+    while (job.state === 'queued' || job.state === 'running') {
+      await new Promise(resolve => setTimeout(resolve, 1000));
+      const latest = await api('/api/export/' + job.id);
+      Object.assign(job, latest);
+      $('export-result').textContent = exportProgress(job);
+    }
   } catch (error) {
     $('export-result').textContent = error.message;
   } finally {
@@ -1160,4 +1180,47 @@ $('security-form').onsubmit = async event => {
     await loadSecurity();
   } catch (error) { $('security-message').textContent = error.message; }
   finally { $('new-owner-password').value = ''; }
+};
+
+async function loadMissingArticles() {
+  const result = $('articles-result');
+  const fetchButton = $('articles-fetch');
+  result.textContent = '正在读取待补抓列表…';
+  try {
+    const data = await api('/api/articles/missing?limit=100');
+    if (!data.items.length) {
+      result.textContent = '当前没有待补抓的文章书签。';
+      fetchButton.disabled = true;
+      return;
+    }
+    result.textContent = `有 ${data.total} 篇标记为长文章但正文未归档：\n`
+      + data.items.slice(0, 20).map(item => '· ' + (item.url || item.tweet_id)).join('\n');
+    fetchButton.disabled = false;
+  } catch (error) {
+    result.textContent = error.message;
+    fetchButton.disabled = true;
+  }
+}
+$('articles-open').onclick = () => {
+  $('articles-dialog').showModal();
+  loadMissingArticles();
+};
+$('articles-close').onclick = () => $('articles-dialog').close();
+$('articles-fetch').onclick = async () => {
+  const button = $('articles-fetch');
+  button.disabled = true;
+  $('articles-result').textContent = '正在补抓，请稍候…';
+  try {
+    const result = await api('/api/articles/fetch', {
+      method: 'POST',
+      headers: {'Content-Type':'application/json', 'X-XBM-Action':'articles'},
+      body: JSON.stringify({limit: 20}),
+    });
+    $('articles-result').textContent = `补抓完成：成功 ${result.saved} 篇，失败 ${result.failed} 篇。\n`
+      + (result.errors && result.errors.length ? result.errors.join('\n') : '');
+    await loadMissingArticles();
+  } catch (error) {
+    $('articles-result').textContent = error.message;
+    button.disabled = false;
+  }
 };
